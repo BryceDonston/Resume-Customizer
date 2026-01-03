@@ -8,6 +8,7 @@ from docx import Document
 from docx.shared import Pt, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from dotenv import load_dotenv
+import pyperclip
 
 # Load environment variables
 load_dotenv()
@@ -59,9 +60,44 @@ class ResumeCustomizer:
                 ])
             print(f"✅ Initialized CSV tracking file: {self.csv_path}")
     
+    def get_job_posting_from_clipboard(self):
+        """Read job posting directly from clipboard"""
+        print("\n📋 Reading job posting from clipboard...")
+        
+        try:
+            posting_text = pyperclip.paste()
+            
+            if not posting_text.strip():
+                print("❌ Clipboard is empty!")
+                print("   Please copy the job posting first (Ctrl+C / Cmd+C)")
+                return None
+            
+            # Show preview
+            char_count = len(posting_text)
+            word_count = len(posting_text.split())
+            preview = posting_text[:200].replace('\n', ' ')
+            
+            print(f"\n✅ Found {char_count} characters ({word_count} words)")
+            print(f"📄 Preview: {preview}...")
+            
+            # Confirm with user
+            confirm = input("\nIs this the correct job posting? (y/n): ").strip().lower()
+            
+            if confirm == 'y':
+                return posting_text
+            else:
+                print("\n⚠️  Please copy the correct job posting and try again.")
+                return None
+                
+        except Exception as e:
+            print(f"\n❌ Clipboard error: {e}")
+            print("\n💡 Make sure you have pyperclip installed:")
+            print("   pip install pyperclip")
+            return None
+    
     def parse_job_posting(self, posting_text):
         """Extract job details from messy job posting text using Claude"""
-        print("🔍 Parsing job posting...")
+        print("\n🔍 Parsing job posting...")
         
         prompt = f"""Analyze this job posting and extract the following information in a structured format.
 
@@ -78,7 +114,8 @@ Please extract and return ONLY a JSON object with these fields (use "N/A" if not
     "salary": "salary or pay rate",
     "job_type": "Full-time/Part-time/Contract/etc",
     "key_requirements": ["list", "of", "key", "requirements"],
-    "key_skills": ["list", "of", "required", "skills"]
+    "key_skills": ["list", "of", "required", "skills"],
+    "notes": "Brief comma-separated notes about: customer interaction (heavy/moderate/light/none), remote flexibility (fully remote/hybrid/on-site), schedule (flexible/fixed/shifts), could work tandem with another job (yes/no/maybe), other notable characteristics"
 }}
 
 Return ONLY the JSON, no other text."""
@@ -117,6 +154,7 @@ Return ONLY the JSON, no other text."""
         location = "N/A"
         salary = "N/A"
         job_type = "N/A"
+        notes = ""
         
         # LinkedIn format usually has title in first line, look for company with "at"
         if lines:
@@ -168,6 +206,28 @@ Return ONLY the JSON, no other text."""
                 elif 'contract' in line.lower():
                     job_type = 'Contract'
                     break
+            
+            # Generate basic notes from manual parsing
+            notes_parts = []
+            posting_lower = posting_text.lower()
+            
+            # Check for remote work
+            if 'remote' in posting_lower and 'hybrid' not in posting_lower:
+                notes_parts.append("fully remote")
+            elif 'hybrid' in posting_lower:
+                notes_parts.append("hybrid")
+            elif 'on-site' in posting_lower or 'onsite' in posting_lower:
+                notes_parts.append("on-site")
+            
+            # Check for customer interaction
+            if any(word in posting_lower for word in ['customer service', 'customer support', 'client calls', 'customer calls']):
+                notes_parts.append("customer interaction")
+            
+            # Check for schedule flexibility
+            if 'flexible' in posting_lower or 'flex' in posting_lower:
+                notes_parts.append("flexible schedule")
+            
+            notes = ", ".join(notes_parts) if notes_parts else "N/A"
         
         return {
             "job_title": job_title,
@@ -176,12 +236,13 @@ Return ONLY the JSON, no other text."""
             "salary": salary,
             "job_type": job_type,
             "key_requirements": [],
-            "key_skills": []
+            "key_skills": [],
+            "notes": notes
         }
     
     def customize_resume(self, base_resume, job_details):
         """Use Claude to customize resume for specific job"""
-        print("✨ Customizing resume with Claude...")
+        print("\n✨ Customizing resume with Claude...")
         
         requirements = "\n".join(f"- {req}" for req in job_details.get('key_requirements', []))
         skills = ", ".join(job_details.get('key_skills', []))
@@ -230,7 +291,7 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
     
     def create_docx(self, resume_text, filepath):
         """Create a formatted DOCX file"""
-        print("📄 Creating DOCX file...")
+        print("\n📄 Creating DOCX file...")
         
         doc = Document()
         
@@ -299,26 +360,48 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
     
     def add_to_tracking(self, job_details, folder_name, job_link="N/A", notes=""):
         """Add job application to CSV tracking"""
-        with open(self.csv_path, 'a', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            row = [
-                datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                job_details.get('job_title', 'N/A'),
-                job_details.get('company_name', 'N/A'),
-                job_details.get('location', 'N/A'),
-                job_details.get('salary', 'N/A'),
-                job_details.get('job_type', 'N/A'),
-                job_link,
-                folder_name,  # Store folder name instead of just filename
-                notes
-            ]
-            writer.writerow(row)
+        # Use notes from job_details if no custom notes provided
+        if not notes:
+            notes = job_details.get('notes', 'N/A')
         
-        # Get row number
-        with open(self.csv_path, 'r', encoding='utf-8') as f:
-            row_count = sum(1 for _ in f)
-        
-        return row_count - 1  # Subtract header row
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                with open(self.csv_path, 'a', newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f)
+                    row = [
+                        datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                        job_details.get('job_title', 'N/A'),
+                        job_details.get('company_name', 'N/A'),
+                        job_details.get('location', 'N/A'),
+                        job_details.get('salary', 'N/A'),
+                        job_details.get('job_type', 'N/A'),
+                        job_link,
+                        folder_name,  # Store folder name instead of just filename
+                        notes
+                    ]
+                    writer.writerow(row)
+                
+                # Get row number
+                with open(self.csv_path, 'r', encoding='utf-8') as f:
+                    row_count = sum(1 for _ in f)
+                
+                return row_count - 1  # Subtract header row
+                
+            except PermissionError:
+                if attempt < max_retries - 1:
+                    print(f"\n⚠️  CSV file is open in another program (Excel?)")
+                    print(f"   Please close it and press Enter to retry (attempt {attempt + 1}/{max_retries})...")
+                    input()
+                else:
+                    print(f"\n❌ Could not save to CSV after {max_retries} attempts.")
+                    print(f"   Your resume was still created successfully!")
+                    print(f"   Close Excel and manually add this row to {self.csv_path.name}:")
+                    print(f"   {datetime.now().strftime('%Y-%m-%d %H:%M:%S')},{job_details.get('job_title', 'N/A')},{job_details.get('company_name', 'N/A')},...")
+                    return -1  # Indicate tracking failed but don't crash
+            except Exception as e:
+                print(f"\n❌ Unexpected error saving to CSV: {e}")
+                return -1
     
     def generate_folder_name(self, job_details):
         """Generate a clean folder name for this job application"""
@@ -348,29 +431,13 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
     def process_job(self):
         """Main workflow for processing a single job"""
         print("\n" + "="*60)
-        print("📋 RESUME CUSTOMIZER")
+        print("📋 RESUME CUSTOMIZER - CLIPBOARD MODE")
         print("="*60)
         
-        # Get job posting
-        print("\n📝 Paste the job posting below.")
-        print("   (Press Enter twice when done)\n")
+        # Get job posting from clipboard
+        posting_text = self.get_job_posting_from_clipboard()
         
-        lines = []
-        empty_count = 0
-        while True:
-            line = input()
-            if line == "":
-                empty_count += 1
-                if empty_count >= 2:
-                    break
-            else:
-                empty_count = 0
-                lines.append(line)
-        
-        posting_text = "\n".join(lines)
-        
-        if not posting_text.strip():
-            print("❌ No job posting provided.")
+        if not posting_text:
             return False
         
         # Parse job details
@@ -383,12 +450,22 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
         print(f"   • Salary: {job_details.get('salary', 'N/A')}")
         print(f"   • Job Type: {job_details.get('job_type', 'N/A')}")
         
+        # Display auto-generated notes
+        auto_notes = job_details.get('notes', 'N/A')
+        if auto_notes and auto_notes != 'N/A':
+            print(f"   • Notes: {auto_notes}")
+        
         # Get optional job link
         job_link = input("\n🔗 Job link (optional, press Enter to skip): ").strip()
         
+        # Allow user to add/edit notes
+        print(f"\n📝 Auto-generated notes: {auto_notes}")
+        custom_notes = input("   Add/edit notes (press Enter to keep auto-generated): ").strip()
+        final_notes = custom_notes if custom_notes else auto_notes
+        
         # Read base resume
         if not self.base_resume_path.exists():
-            print(f"❌ Error: {self.base_resume_path} not found!")
+            print(f"\n❌ Error: {self.base_resume_path} not found!")
             print("   Please create base_resume.txt with your resume content.")
             return False
         
@@ -404,7 +481,7 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
         
         # Create the job folder
         job_folder.mkdir(exist_ok=True)
-        print(f"📁 Created folder: {folder_name}")
+        print(f"\n📁 Created folder: {folder_name}")
         
         # Create file paths
         base_filename = folder_name  # Use same name for all files
@@ -424,13 +501,18 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
         if pdf_path:
             print(f"✅ PDF created: {pdf_path.name}")
         
-        # Add to tracking
-        row_num = self.add_to_tracking(job_details, folder_name, job_link)
+        # Add to tracking with final notes
+        row_num = self.add_to_tracking(job_details, folder_name, job_link, final_notes)
         
         print(f"\n🎉 SUCCESS!")
         print(f"   • Job Title: '{job_details.get('job_title', 'N/A')}'")
         print(f"   • Company: '{job_details.get('company_name', 'N/A')}'")
-        print(f"   • Added to row {row_num} of {self.csv_path.name}")
+        
+        if row_num > 0:
+            print(f"   • Added to row {row_num} of {self.csv_path.name}")
+        elif row_num == -1:
+            print(f"   ⚠️  CSV tracking skipped (file was locked)")
+        
         print(f"   • Folder created: resumes/{folder_name}/")
         print(f"   • Files saved:")
         print(f"     - {base_filename}.docx")
@@ -443,12 +525,20 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
         else:
             print(f"   • Job link: Not provided")
         
+        if final_notes and final_notes != 'N/A':
+            print(f"   • Notes: {final_notes}")
+        
         return True
     
     def run(self):
         """Main application loop"""
-        print("\n🚀 Welcome to Resume Customizer!")
-        print("   Powered by Claude API\n")
+        print("\n🚀 Welcome to Resume Customizer - Clipboard Mode!")
+        print("   Powered by Claude API")
+        print("\n💡 How it works:")
+        print("   1. Copy the job posting (Ctrl+C / Cmd+C)")
+        print("   2. Run this script")
+        print("   3. We'll read it from your clipboard automatically!")
+        print("   4. No more paste issues or page breaks! 🎉\n")
         
         while True:
             try:
@@ -456,11 +546,17 @@ Return ONLY the customized resume text, properly formatted with clear sections. 
                 
                 if success:
                     continue_prompt = input("\n🔄 Apply to another job? (y/n): ").strip().lower()
-                    if continue_prompt != 'y':
+                    if continue_prompt == 'y':
+                        print("\n💡 Copy the next job posting to your clipboard and press Enter...")
+                        input()
+                    else:
                         break
                 else:
                     retry = input("\n🔄 Try again? (y/n): ").strip().lower()
-                    if retry != 'y':
+                    if retry == 'y':
+                        print("\n💡 Copy the job posting to your clipboard and press Enter...")
+                        input()
+                    else:
                         break
                         
             except KeyboardInterrupt:
